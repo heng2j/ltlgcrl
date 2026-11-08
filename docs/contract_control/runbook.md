@@ -28,6 +28,7 @@ The original staging checkout and run reports retain their original paths for
 provenance; saved bundles and traces load independently of those historical paths.
 
 ```bash
+export PIXI_NO_CONFIG=1
 pixi install --locked -e default
 export JAX_PLATFORMS=cpu
 export MPLCONFIGDIR="$PWD/.cache/matplotlib"
@@ -132,6 +133,7 @@ memory. Resolve/install the existing locked GPU environment without advancing JA
 or source pins. Dependency setup/download time is separate from calibration time.
 
 ```bash
+export PIXI_NO_CONFIG=1
 pixi install --locked -e gpu
 export JAX_PLATFORMS=cuda
 export MPLCONFIGDIR="$PWD/.cache/matplotlib"
