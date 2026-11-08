@@ -43,7 +43,12 @@ class SequenceWrapper[
     TEnvParams,
     TObsFeatures: NamedTuple,
 ](EnvWrapper[TEnvParams, TObsFeatures, CurriculumResetOptions]):
-    """A wrapper that adds reach-avoid sequences to observations and keeps track of their completion."""
+    """Track sampled reach-avoid sequences and their training rewards.
+
+    Inner ``info`` is valid for an executed physical transition only when
+    ``physical_transition_executed`` is true. Epsilon decisions preserve physical
+    state; callers must exclude the discarded physical branch's info from traces.
+    """
 
     def __init__(
         self,
@@ -131,7 +136,8 @@ class SequenceWrapper[
                 self._is_epsilon_enabled(new_state.seq, assignment),
             ),
             propositions=transition.propositions,
-            info=transition.info,
+            info=transition.info
+            | {"physical_transition_executed": ~epsilon_action.astype(jnp.bool)},
         )
 
     def _epsilon_step(

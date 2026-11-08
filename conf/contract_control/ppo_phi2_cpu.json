@@ -1,0 +1,13 @@
+{
+  "contract_id": "phi2",
+  "seed": 0,
+  "num_envs": 4,
+  "num_steps": 16,
+  "num_minibatches": 4,
+  "update_epochs": 1,
+  "total_updates": 2,
+  "save_every_updates": 1,
+  "max_compile_seconds": 300,
+  "max_training_seconds": 300,
+  "max_physical_transitions": 128
+}

@@ -35,7 +35,13 @@ class LDBAWrapper[
     TEnvParams,
     TObsFeatures: NamedTuple,
 ](EnvWrapper[TEnvParams, TObsFeatures, ResetOptions]):
-    """A wrapper that tracks task progression through an LDBA."""
+    """Track LDBA progress and terminate on entry into a sink.
+
+    ``info`` records both automaton states and sink flags. Inner environment info
+    describes an executed physical transition only when
+    ``physical_transition_executed`` is true; epsilon decisions discard that
+    branch and preserve the previous physical state and propositions.
+    """
 
     overwrite_finite: bool
 
@@ -86,9 +92,6 @@ class LDBAWrapper[
     ) -> EnvTransition[LDBAWrapperState, TObsFeatures]:
         env_action, epsilon_action = action
         env_transition = super().step(key, state, env_action, params)
-        env_transition.info["is_sink"] = jnp.zeros(
-            (), dtype=jnp.bool_
-        )  # placeholder, will be updated below
         eps_transition = self._epsilon_step(state, env_transition.info)
         transition: EnvTransition = eqx_utils.pytree_where(
             epsilon_action.astype(jnp.bool), eps_transition, env_transition
@@ -105,11 +108,20 @@ class LDBAWrapper[
             epsilon_action.astype(jnp.bool), False, is_accepting
         )
         reward = is_accepting.astype(jnp.int32)
-        is_sink = state.ldba.is_sink_state(state.ldba_state)
+        old_is_sink = state.ldba.is_sink_state(state.ldba_state)
+        # Sink entry is terminal on this transition, including the last physical
+        # transition before a deadline. The upstream check used the old state.
+        is_sink = state.ldba.is_sink_state(next_ldba_state)
         terminated = jnp.logical_or(
             is_sink, jnp.logical_and(state.ldba.finite, is_accepting)
         )
-        info = transition.info | {"is_sink": is_sink}
+        info = transition.info | {
+            "old_ldba_state": state.ldba_state,
+            "next_ldba_state": next_ldba_state,
+            "old_is_sink": old_is_sink,
+            "is_sink": is_sink,
+            "physical_transition_executed": ~epsilon_action.astype(jnp.bool),
+        }
         new_state = LDBAWrapperState(
             state=transition.state,
             ldba=state.ldba,

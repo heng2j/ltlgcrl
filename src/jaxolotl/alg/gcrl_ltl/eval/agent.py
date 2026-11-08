@@ -1,4 +1,4 @@
-from typing import cast, override
+from typing import NamedTuple, cast, override
 
 import distrax
 import equinox as eqx
@@ -20,6 +20,29 @@ from jaxolotl.eval.agent import Agent
 from jaxolotl.rl.actor_critic import ActorCritic
 
 
+class ActionMaskDiagnostics(NamedTuple):
+    """Physical mask evidence before sampling, with one row per environment.
+
+    ``triggered`` describes the native learned-value condition even with the mask
+    disabled. ``applied`` records actual modification, and ``masked_action`` is
+    -1 when no action was removed. No action is sampled or proposed here.
+    ``avoid_propositions`` uses -1 padding; corresponding values are unavailable.
+    ``goal_values`` is None when there are no avoid slots to evaluate.
+    """
+
+    threshold: jax.Array
+    enabled: jax.Array
+    triggered: jax.Array
+    applied: jax.Array
+    masked_action: jax.Array
+    avoid_propositions: jax.Array
+    avoid_values: jax.Array
+    goal_values: jax.Array | None
+    pre_mask_probabilities: jax.Array
+    post_mask_probabilities: jax.Array
+    epsilon_enabled: jax.Array
+
+
 class GCRLAgent(Agent[LDBAWrapperState]):
     """GCRL agent that selects sequences based on the goal-conditioned value function.
     Re-plans when the LDBA state changes."""
@@ -31,6 +54,7 @@ class GCRLAgent(Agent[LDBAWrapperState]):
     vmap_choose_sequences: bool
     unsafe_threshold: float  # threshold for unsafe actions
     gcvf: GCVF
+    physical_mask_enabled: bool = True
 
     @override
     @classmethod
@@ -40,7 +64,13 @@ class GCRLAgent(Agent[LDBAWrapperState]):
         vmap_choose_sequences: bool,
         unsafe_threshold: float,
         gcvf: GCVF,
+        physical_mask_enabled: bool = True,
     ) -> "Agent":
+        """Build a native controller, optionally disabling its physical mask.
+
+        The default preserves the native heuristic. Disabling it leaves sequence
+        selection, learned components, goal switching and epsilon handling intact.
+        """
         return cls(
             model,
             None,  # type: ignore
@@ -50,11 +80,23 @@ class GCRLAgent(Agent[LDBAWrapperState]):
             vmap_choose_sequences,
             unsafe_threshold,
             gcvf,
+            physical_mask_enabled,
         )
 
     @override
     def get_action(self, obsv: EnvObservation) -> distrax.Distribution:
-        """Returns the action distribution for the current observation, masking out unsafe actions."""
+        """Return the native action distribution with the configured mask policy."""
+        distribution, _ = self.get_action_with_diagnostics(obsv)
+        return distribution
+
+    def get_action_with_diagnostics(
+        self, obsv: EnvObservation
+    ) -> tuple[EpsilonDistribution, ActionMaskDiagnostics]:
+        """Return the action distribution and mask evidence without sampling.
+
+        Probabilities describe the physical actions conditional on not
+        taking epsilon. The mask is a learned heuristic, not a certified shield.
+        """
 
         num_envs = self.ldba_state.shape[0]
 
@@ -66,6 +108,13 @@ class GCRLAgent(Agent[LDBAWrapperState]):
             distrax.Categorical, self.model.get_action(goal_obsv)
         )
         logits = cast(jax.Array, action_dist.logits)  # (num_envs, num_actions)
+        masked_logits = logits
+        pre_mask_probabilities = action_dist.probs
+        unsafe_mask = jnp.zeros((num_envs,), dtype=jnp.bool_)
+        avoid_actions = -jnp.ones((num_envs,), dtype=jnp.int32)
+        original_avoid_props = self.seqs.avoid_props[jnp.arange(num_envs), reach_idx, :]
+        avoid_values = jnp.empty(original_avoid_props.shape, dtype=logits.dtype)
+        goal_values = None
 
         # Evaluate all avoidance constraints using the value function
         max_avoid = self.seqs.avoid_props.shape[-1]
@@ -73,9 +122,7 @@ class GCRLAgent(Agent[LDBAWrapperState]):
             repeated_obs = jax.tree.map(
                 lambda x: jnp.repeat(x, max_avoid, axis=0), obsv
             )
-            avoid_props = self.seqs.avoid_props[
-                jnp.arange(num_envs), reach_idx, :
-            ]  # (num_envs, max_avoid)
+            avoid_props = original_avoid_props  # (num_envs, max_avoid)
             valid_mask = avoid_props != -1
             avoid_props = jnp.where(
                 valid_mask, avoid_props, 0
@@ -111,11 +158,28 @@ class GCRLAgent(Agent[LDBAWrapperState]):
 
             # Mask out dangerous actions from the original action distribution
             masked_logits = logits.at[jnp.arange(num_envs), avoid_actions].set(-jnp.inf)
-            logits = jnp.where(unsafe_mask[:, None], masked_logits, logits)
 
         # Return distribution with masked logits. Take epsilon if enabled.
+        applied = unsafe_mask & self.physical_mask_enabled
+        logits = jnp.where(applied[:, None], masked_logits, logits)
         action_dist = distrax.Categorical(logits=logits)
-        return EpsilonDistribution(action_dist, jnp.asarray(jnp.inf), self.eps_enabled)
+        diagnostics = ActionMaskDiagnostics(
+            threshold=jnp.asarray(self.unsafe_threshold),
+            enabled=jnp.asarray(self.physical_mask_enabled),
+            triggered=unsafe_mask,
+            applied=applied,
+            masked_action=jnp.where(applied, avoid_actions, -1),
+            avoid_propositions=original_avoid_props,
+            avoid_values=avoid_values,
+            goal_values=goal_values,
+            pre_mask_probabilities=pre_mask_probabilities,
+            post_mask_probabilities=action_dist.probs,
+            epsilon_enabled=self.eps_enabled,
+        )
+        return (
+            EpsilonDistribution(action_dist, jnp.asarray(jnp.inf), self.eps_enabled),
+            diagnostics,
+        )
 
     @override
     def update(
@@ -151,6 +215,7 @@ class GCRLAgent(Agent[LDBAWrapperState]):
             vmap_choose_sequences=self.vmap_choose_sequences,
             unsafe_threshold=self.unsafe_threshold,
             gcvf=self.gcvf,
+            physical_mask_enabled=self.physical_mask_enabled,
         )
 
     def _is_epsilon_enabled(

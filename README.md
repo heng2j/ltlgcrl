@@ -1,3 +1,17 @@
+## Goal-conditioned control work session
+
+This derivative adds an educational LetterWorld experiment. Start with the
+[local/remote runbook](docs/contract_control/runbook.md) to run the exact-acceptance
+PPO specialist, save two checkpoints, independently score a development trace,
+and replay it. The [experiment specification](docs/contract_control/experiment.md)
+records the four-track scope and comparison boundaries; the
+[guided lesson](docs/contract_control/lesson.md) connects a trace to its monitor
+and update mathematics. The first CPU run checks wiring, not learned competence.
+Native full-system and temporal CRL integration continue in Stage 2; the complete
+four-track training/evaluation matrix has not run.
+
+The original upstream README follows.
+
 <p align="center">
     <img src="assets/logo.png" width="300px" />
 </p>

@@ -7,6 +7,7 @@ goal is every other goal, for every state along the trajectory.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import NamedTuple
 
 import equinox as eqx
@@ -24,6 +25,14 @@ from jaxolotl.eqx_utils.training import TrainState
 
 
 class GCVFTrainingConfig(NamedTuple):
+    """Native fitting settings and an explicit per-seed physical collection cap.
+
+    ``None`` permits loading legacy reference configurations, but collection and
+    training refuse admission until ``max_physical_transitions`` is positive.
+    Only complete ``num_envs * steps_per_env`` blocks are admitted, preserving
+    native collection/reset cadence without exceeding the cap.
+    """
+
     # Training parameters
     num_samples: int
     batch_size: int
@@ -33,12 +42,50 @@ class GCVFTrainingConfig(NamedTuple):
     # Data collection parameters
     num_envs: int
     steps_per_env: int  # Number of steps to run per environment at each iteration
+    max_physical_transitions: int | None = None
 
 
 class GCVFDataset(NamedTuple):
     obsv: EnvObservation  # includes both features and goal. [num_samples, ...]
     target_goals: jax.Array  # [num_samples] target goal for each sample
     values: jax.Array  # [num_samples] target values for each sample
+
+
+@dataclass(frozen=True)
+class GCVFCollectionReport:
+    """Host-side collection cost, including samples beyond the retained prefix."""
+
+    physical_transitions: int
+    collection_iterations: int
+    generated_samples: int
+    requested_samples: int
+    max_physical_transitions: int
+
+    @property
+    def complete(self) -> bool:
+        """Whether the native supervised-sample target was reached."""
+        return self.generated_samples >= self.requested_samples
+
+
+class GCVFCollectionResult(NamedTuple):
+    """A complete dataset and its physical collection accounting."""
+
+    dataset: GCVFDataset
+    report: GCVFCollectionReport
+
+
+class GCVFCollectionIncompleteError(RuntimeError):
+    """Collection cannot admit another block within the explicit physical cap."""
+
+    def __init__(self, report: GCVFCollectionReport):
+        self.report = report
+        super().__init__(
+            "GCVF collection incomplete: generated "
+            f"{report.generated_samples}/{report.requested_samples} supervised "
+            f"samples after {report.physical_transitions} physical transitions "
+            f"(cap {report.max_physical_transitions}); another complete "
+            "collection block would exceed the cap. This dataset was not fitted."
+        )
 
 
 logger = logging.getLogger(__name__)
@@ -50,6 +97,19 @@ class GCVFTrainer(eqx.Module):
     def __init__(self, config: GCVFTrainingConfig):
         self.config = config
 
+    def _validate_collection_config(self) -> int:
+        for name in ("num_samples", "num_envs", "steps_per_env"):
+            value = getattr(self.config, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"GCVF {name} must be a positive integer.")
+        cap = self.config.max_physical_transitions
+        if type(cap) is not int or cap <= 0:
+            raise ValueError(
+                "Set GCVF max_physical_transitions to an explicit positive "
+                "integer per seed before collection or training."
+            )
+        return cap
+
     def train(
         self,
         policies: GCRLModel,
@@ -59,8 +119,21 @@ class GCVFTrainer(eqx.Module):
         env_params: EnvParams,
         key: jax.Array,
     ) -> GCVF:
-        """Train GCVF models for each seed. Uses a Python loop over seeds due to
-        data-dependent episode collection."""
+        """Fit each final policy's GCVF within its per-seed collection cap.
+
+        Raises:
+            ValueError: The explicit collection cap or fitting counts are invalid.
+            GCVFCollectionIncompleteError: A seed cannot supply the requested sample
+                count within its cap. The exception report records actual cost;
+                that seed is not fitted and no complete model bundle is returned.
+        """
+        self._validate_collection_config()
+        for name in ("batch_size", "epochs"):
+            value = getattr(self.config, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"GCVF {name} must be a positive integer.")
+        if self.config.batch_size > self.config.num_samples:
+            raise ValueError("GCVF batch_size cannot exceed num_samples.")
         trained_gcvfs = []
         (policies_arr, gcvf_arr), (policies_static, gcvf_static) = eqx.partition(
             (policies, gcvf), eqx.is_array
@@ -73,7 +146,11 @@ class GCVFTrainer(eqx.Module):
                 policies_static,
             )
             key, subkey = jax.random.split(key)
-            dataset = self.collect_dataset(policy, env, env_params, subkey)
+            collection = self.collect_dataset_with_report(
+                policy, env, env_params, subkey
+            )
+            dataset = collection.dataset
+            logger.info("GCVF collection report: %s", collection.report)
             logger.info(f"Collected dataset with {dataset.values.shape[0]} samples.")
             logger.info("Training...")
             gcvf = eqx.combine(
@@ -93,8 +170,38 @@ class GCVFTrainer(eqx.Module):
         env_params: EnvParams,
         key: jax.Array,
     ) -> GCVFDataset:
-        """Collect a dataset of source/target goals and corresponding labels for GCVF training.
-        Environment and model must be vmapped / batched."""
+        """Collect the native dataset under an explicit physical cap.
+
+        Environment and model must be batched. Use ``collect_dataset_with_report``
+        when the caller needs the physical-interaction ledger.
+
+        Raises:
+            ValueError: The cap or collection counts are invalid.
+            GCVFCollectionIncompleteError: The requested sample count cannot be reached
+                within the admitted collection blocks.
+        """
+        return self.collect_dataset_with_report(policy, env, env_params, key).dataset
+
+    def collect_dataset_with_report(  # noqa: PLR0915
+        self,
+        policy: GCRLModel,
+        env: Environment | EnvWrapper,
+        env_params: EnvParams,
+        key: jax.Array,
+    ) -> GCVFCollectionResult:
+        """Collect native successful-episode labels and report all physical cost.
+
+        A block is admitted before its scan. Unsuccessful blocks consume budget
+        too; no partial block or unbounded fallback changes native sampling.
+        The cap applies to one policy seed, not the sum across ``train`` seeds.
+
+        Raises:
+            ValueError: The cap or collection counts are invalid.
+            GCVFCollectionIncompleteError: Another native block would exceed the cap
+                before enough supervised samples have been generated.
+        """
+        cap = self._validate_collection_config()
+        block_transitions = self.config.num_envs * self.config.steps_per_env
 
         @jax.jit
         def iteration(key: jax.Array) -> tuple[dict, jax.Array]:
@@ -129,9 +236,23 @@ class GCVFTrainer(eqx.Module):
         collected_targets = []
         collected_values = []
         total_samples = 0
+        physical_transitions = 0
+        collection_iterations = 0
 
         while total_samples < self.config.num_samples:
+            if physical_transitions + block_transitions > cap:
+                raise GCVFCollectionIncompleteError(
+                    GCVFCollectionReport(
+                        physical_transitions=physical_transitions,
+                        collection_iterations=collection_iterations,
+                        generated_samples=total_samples,
+                        requested_samples=self.config.num_samples,
+                        max_physical_transitions=cap,
+                    )
+                )
             collected, key = iteration(key)  # [steps_per_env, num_envs, ...]
+            physical_transitions += block_transitions
+            collection_iterations += 1
             data = jax.tree.map(lambda x: x.swapaxes(0, 1), collected)
             dones = data["done"]
             successes = data["success"]
@@ -191,7 +312,16 @@ class GCVFTrainer(eqx.Module):
             ],
             values=jnp.concatenate(collected_values, axis=0)[: self.config.num_samples],
         )
-        return dataset
+        return GCVFCollectionResult(
+            dataset,
+            GCVFCollectionReport(
+                physical_transitions=physical_transitions,
+                collection_iterations=collection_iterations,
+                generated_samples=total_samples,
+                requested_samples=self.config.num_samples,
+                max_physical_transitions=cap,
+            ),
+        )
 
     def train_gcvf(self, dataset: GCVFDataset, gcvf: GCVF, key: jax.Array) -> GCVF:
         num_samples = dataset.values.shape[0]
