@@ -1,19 +1,19 @@
 # A successful rollout is not yet evidence of learning
 
-The [early trace](../../runs/contract_control/ppo_phi2_cpu_002/early_trace.json)
-and [later trace](../../runs/contract_control/ppo_phi2_cpu_002/later_trace.json)
+The [early trace](assets/reference_phi2_early_trace.json)
+and [later trace](assets/reference_phi2_trace.json)
 both satisfy `phi2` on development scenario 0: they encounter `d` at physical
 transition 33 and `b` at 34. Their 34 actions and physical positions are identical.
 The checkpoints contain 64 and 128 training transitions respectively. The
-[training log](../../runs/contract_control/ppo_phi2_cpu_002/updates.jsonl) records
+[training log](assets/reference_phi2_updates.jsonl) records
 zero acceptances and seven rejections across two updates. These observations
 establish a working checkpoint-to-replay example, not improved acceptance probability.
 
 From the repository root, inspect the saved result without running another policy:
 
 ```bash
-pixi run --locked python scripts/contract_control/main.py replay \
-  runs/contract_control/ppo_phi2_cpu_002/later_trace.json
+PIXI_NO_CONFIG=1 PIXI_CACHE_DIR="$PWD/.cache/pixi" JAX_PLATFORMS=cpu pixi run --locked -e default python scripts/contract_control/main.py replay \
+  docs/contract_control/assets/reference_phi2_trace.json
 ```
 
 Add `--render` for native LetterWorld frame stepping. The text view works without

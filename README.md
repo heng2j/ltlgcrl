@@ -1,6 +1,7 @@
 ## Goal-conditioned control work session
 
-This derivative adds an educational LetterWorld experiment. Start with the
+This derivative adds an educational LetterWorld experiment. Start with
+[Start Here](start-here.md), then the
 [local/remote runbook](docs/contract_control/runbook.md) to run the exact-acceptance
 PPO specialist, save two checkpoints, independently score a development trace,
 and replay it. The [experiment specification](docs/contract_control/experiment.md)

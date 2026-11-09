@@ -1,0 +1,316 @@
+{
+  "project": "/Users/zhonghengli/Documents/code/marl/gcrl",
+  "commit": "56e92a1af97b3a214471b99ec995b22775c867f1",
+  "branch": "contract-control",
+  "upstream_pin": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+  "jaxgcrl_pin": "741db42542f07589f464b2633f18fd169c113589",
+  "calibration_configuration_hash": "3073a05df6bf998145b63fea3438aef09aa170ed1178da333cd4baeac474f3d9",
+  "cpu_status": "checkpoint_rollout_verifier_text_replay_and_native_rendering_verified",
+  "targeted_tests": 130,
+  "training_lineage_physical_transitions": 128,
+  "development_training_transitions_including_resume_check": 192,
+  "development_evaluation_transitions": 102,
+  "validation_fixture_transitions": 24,
+  "ppo_rollout_updates_executed_including_resume_check": 3,
+  "gpu_runs": 0,
+  "remote_logging": false,
+  "pushed": false,
+  "final_bank_evaluated": false,
+  "learning_claim": "not_established",
+  "setup_install_wall_seconds": null,
+  "setup_time_note": "Dependency download/setup duration was not measured; excluded from recorded executable-check total.",
+  "recorded_executable_wall_seconds": 133.12502795702312,
+  "reports": [
+    {
+      "attempt": "boundary-tests-001",
+      "status": "completed",
+      "wall_seconds": 5.3164264999795705,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "517e9092052ed73b0085f6b2dee53c6e43b2f0b9329253651f8426f20e393a18",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "--ignore=runs",
+        "src/jaxolotl/alg/contract_ppo/wrapper_test.py",
+        "src/jaxolotl/experiments/contract_control/trace_test.py",
+        "src/jaxolotl/experiments/contract_control/rollout_test.py",
+        "src/jaxolotl/alg/categorical_crl/networks_test.py",
+        "-q"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/boundary-tests-001/report.json"
+    },
+    {
+      "attempt": "core-tests-001",
+      "status": "completed",
+      "wall_seconds": 17.635654958023224,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "5c7b66153d593d13f8638f958898109abcd97b295a0cd1d48f5b04ceaf502a96",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "--ignore=runs",
+        "src/jaxolotl/experiments/contract_control/monitor_test.py",
+        "src/jaxolotl/experiments/contract_control/verify_test.py",
+        "src/jaxolotl/alg/categorical_crl",
+        "src/jaxolotl/alg/deep_ltl/wrappers/ldba_wrapper_test.py",
+        "src/jaxolotl/alg/gcrl_ltl/eval/agent_test.py",
+        "src/jaxolotl/alg/gcrl_ltl/training/train_gcvf_test.py",
+        "-q"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/core-tests-001/report.json"
+    },
+    {
+      "attempt": "destination-doctor-001",
+      "status": "completed",
+      "wall_seconds": 27.642712707980536,
+      "code_commit": "5e6ce8ff4796da58160c024b981a27ac66ed3798",
+      "source_sha256": "a5c3721e9eae543641848ea7c7fdb16124227e10588339dc0ede8ab05b3321f2",
+      "command": [
+        "python",
+        "scripts/contract_control/doctor.py",
+        "--require-backend",
+        "cpu"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/destination-doctor-001/report.json"
+    },
+    {
+      "attempt": "destination-evaluate-001",
+      "status": "completed",
+      "wall_seconds": 4.543310667038895,
+      "code_commit": "5e6ce8ff4796da58160c024b981a27ac66ed3798",
+      "source_sha256": "a5c3721e9eae543641848ea7c7fdb16124227e10588339dc0ede8ab05b3321f2",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "evaluate",
+        "--bundle",
+        "runs/contract_control/ppo_phi2_cpu_002/step_000000128",
+        "--bank",
+        "data/contract_control/v1/development.npz",
+        "--scenario",
+        "0",
+        "--seed",
+        "0",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_002/destination_trace.json"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/destination-evaluate-001/report.json"
+    },
+    {
+      "attempt": "doctor-cpu-001",
+      "status": "completed",
+      "wall_seconds": 22.786549084004946,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "a4653d2ec0d9be766d113b55ce43e47a7f75b1f96c15b0b2bfabdb45d28ebf59",
+      "command": [
+        "python",
+        "scripts/contract_control/doctor.py",
+        "--require-backend",
+        "cpu"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/doctor-cpu-001/report.json"
+    },
+    {
+      "attempt": "evaluate-early-001",
+      "status": "failed",
+      "wall_seconds": 3.219065084005706,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "7dfb381b993df6b2fb60b64e7784157527e076df3c7955b6410ad5920b322606",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "evaluate",
+        "--bundle",
+        "runs/contract_control/ppo_phi2_cpu_002/step_000000064",
+        "--bank",
+        "data/contract_control/v1/development.npz",
+        "--scenario",
+        "0",
+        "--seed",
+        "0",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_002/early_trace.json"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/evaluate-early-001/report.json"
+    },
+    {
+      "attempt": "evaluate-early-002",
+      "status": "completed",
+      "wall_seconds": 3.6749993750127032,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "ae6c47b2c63cf168b0e96d05c4f103b2b693d4a35d98ed005905dda3e52934d3",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "evaluate",
+        "--bundle",
+        "runs/contract_control/ppo_phi2_cpu_002/step_000000064",
+        "--bank",
+        "data/contract_control/v1/development.npz",
+        "--scenario",
+        "0",
+        "--seed",
+        "0",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_002/early_trace.json"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/evaluate-early-002/report.json"
+    },
+    {
+      "attempt": "evaluate-later-001",
+      "status": "completed",
+      "wall_seconds": 3.6677012909785844,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "ae6c47b2c63cf168b0e96d05c4f103b2b693d4a35d98ed005905dda3e52934d3",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "evaluate",
+        "--bundle",
+        "runs/contract_control/ppo_phi2_cpu_002/step_000000128",
+        "--bank",
+        "data/contract_control/v1/development.npz",
+        "--scenario",
+        "0",
+        "--seed",
+        "0",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_002/later_trace.json"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/evaluate-later-001/report.json"
+    },
+    {
+      "attempt": "final-targeted-tests-001",
+      "status": "completed",
+      "wall_seconds": 9.144816417014226,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "a5c3721e9eae543641848ea7c7fdb16124227e10588339dc0ede8ab05b3321f2",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "--ignore=runs",
+        "scripts/contract_control/launch_test.py",
+        "src/jaxolotl/experiments/contract_control",
+        "src/jaxolotl/alg/contract_ppo",
+        "src/jaxolotl/alg/categorical_crl",
+        "src/jaxolotl/alg/deep_ltl/wrappers/ldba_wrapper_test.py",
+        "src/jaxolotl/alg/gcrl_ltl/eval/agent_test.py",
+        "src/jaxolotl/alg/gcrl_ltl/training/train_gcvf_test.py",
+        "-q"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/final-targeted-tests-001/report.json"
+    },
+    {
+      "attempt": "native-renderer-001",
+      "status": "completed",
+      "wall_seconds": 3.424981915974058,
+      "code_commit": "56e92a1af97b3a214471b99ec995b22775c867f1",
+      "source_sha256": "a5c3721e9eae543641848ea7c7fdb16124227e10588339dc0ede8ab05b3321f2",
+      "command": [
+        "python",
+        "local/render_contract_trace.py"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/native-renderer-001/report.json"
+    },
+    {
+      "attempt": "ppo-cpu-001",
+      "status": "failed",
+      "wall_seconds": 2.993140875012614,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "d3e230dbe0cdc0e60b1a7f676f0c5a93903058a5e9f454d0114ddd5869dcc041",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "train-ppo",
+        "--config",
+        "conf/contract_control/ppo_phi2_cpu.json",
+        "--bank",
+        "data/contract_control/v1/train.npz",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_001"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/ppo-cpu-001/report.json"
+    },
+    {
+      "attempt": "ppo-cpu-002",
+      "status": "completed",
+      "wall_seconds": 4.181984249968082,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "7dfb381b993df6b2fb60b64e7784157527e076df3c7955b6410ad5920b322606",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "train-ppo",
+        "--config",
+        "conf/contract_control/ppo_phi2_cpu.json",
+        "--bank",
+        "data/contract_control/v1/train.npz",
+        "--output",
+        "runs/contract_control/ppo_phi2_cpu_002"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/ppo-cpu-002/report.json"
+    },
+    {
+      "attempt": "ppo-resume-001",
+      "status": "completed",
+      "wall_seconds": 4.111890125030186,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "7dfb381b993df6b2fb60b64e7784157527e076df3c7955b6410ad5920b322606",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "train-ppo",
+        "--config",
+        "conf/contract_control/ppo_phi2_cpu.json",
+        "--bank",
+        "data/contract_control/v1/train.npz",
+        "--output",
+        "runs/contract_control/ppo_phi2_resume_001",
+        "--resume",
+        "runs/contract_control/ppo_phi2_cpu_002/step_000000064"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/ppo-resume-001/report.json"
+    },
+    {
+      "attempt": "prepare-banks-001",
+      "status": "completed",
+      "wall_seconds": 15.926026166009251,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "314ce23494308fb8dd007a14f61dee2fffa7320459f26107f8d0d01725d3843a",
+      "command": [
+        "python",
+        "scripts/contract_control/main.py",
+        "prepare",
+        "--output",
+        "data/contract_control/v1"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/prepare-banks-001/report.json"
+    },
+    {
+      "attempt": "rollout-regression-001",
+      "status": "completed",
+      "wall_seconds": 4.855768540990539,
+      "code_commit": "4f03c8fa533512fd5ab1b5885333532f5a03656e",
+      "source_sha256": "ae6c47b2c63cf168b0e96d05c4f103b2b693d4a35d98ed005905dda3e52934d3",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "--ignore=runs",
+        "src/jaxolotl/experiments/contract_control/rollout_test.py",
+        "scripts/contract_control/launch_test.py",
+        "-q"
+      ],
+      "report_path": "/Users/zhonghengli/Documents/code/marl/gcrl/.artifacts/rollout-regression-001/report.json"
+    }
+  ],
+  "remaining": [
+    "User-operated GPU calibration and GPU-to-CPU checkpoint test",
+    "Full native and categorical CRL collection/training/common-evaluation integration",
+    "Measured full demonstration-matrix allocation and approval"
+  ],
+  "validation_fixture_count_basis": "DERIVED from executed test cases: native LetterWorld transitions only; synthetic wrapper fixtures excluded."
+}

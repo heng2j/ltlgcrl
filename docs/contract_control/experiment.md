@@ -16,6 +16,16 @@ or behavioral-learning result is established. Runtime reports, including failed
 attempts, identify the machine, command, source commit, modified-source hash,
 exit status, and cost. A CPU check does not establish GPU compatibility.
 
+Local scalar capture writes TensorBoard events and JSONL without a remote logging
+service. The specialist enables event capture by default; native PPO capture is
+opt-in. These training metrics retain each method's objective and step meanings.
+CRL diagnostic reducers/writer components do not yet constitute a complete
+temporal training loop, and native controller event capture awaits common
+evaluation integration. The [runbook coverage table](runbook.md#5-read-training-metrics-with-local-tensorboard)
+separates wired streams, available components, and inapplicable diagnostics.
+The 130-check count above belongs to the first CPU milestone; instrumentation
+changes require their own recorded validation.
+
 ## Sources and permitted deviations
 
 The implementation authorities are fixed, not moving branches:

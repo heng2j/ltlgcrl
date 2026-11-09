@@ -11,6 +11,10 @@ start_seed: 0 # First seed in this batch; seeds are start_seed..start_seed+num_s
 use_gpu: true # use gpu if available
 save_freq: 2e6
 
+tensorboard:
+  enabled: false
+  directory: tensorboard # Local to the Hydra run directory; one subdirectory per seed.
+
 wandb:
   project: project-name
   use_wandb: false

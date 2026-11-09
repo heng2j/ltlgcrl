@@ -31,9 +31,12 @@ class PPOConfig:
     lr: float = 0.0003
     max_grad_norm: float = 0.5
     adam_eps: float = 1e-8
+    tensorboard_enabled: bool = True
 
     def __post_init__(self) -> None:
         get_contract(self.contract_id)
+        if type(self.tensorboard_enabled) is not bool:
+            raise ValueError("tensorboard_enabled must be a boolean")
         for name in (
             "num_envs",
             "num_steps",

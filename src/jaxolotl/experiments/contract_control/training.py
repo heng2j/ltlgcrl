@@ -40,6 +40,7 @@ from jaxolotl.experiments.contract_control.scenarios import (
     ScenarioResetWrapper,
     load_bank,
 )
+from jaxolotl.logging.tensorboard import MetricWriter
 from jaxolotl.rl.ppo import PPO
 
 
@@ -105,6 +106,7 @@ def make_training(config: PPOConfig, bank_path: Path):
         **{name: settings[name] for name in ppo_keys},
         total_timesteps=config.total_updates * config.transitions_per_update,
         stagger_initial_episodes=False,
+        record_diagnostics=config.tensorboard_enabled,
     )
     optimizer = optax.chain(
         optax.clip_by_global_norm(config.max_grad_norm),
@@ -146,16 +148,46 @@ def make_training(config: PPOConfig, bank_path: Path):
             "deadlines": metrics["deadline"].sum(),
             "finite_state": finite,
         }
+        if config.tensorboard_enabled:
+            counters["diagnostics"] = metrics["diagnostics"]
         return PPOCarry(trained, obs, state, successor, current.updates + 1), counters
 
     return carry, update, bank, monitor
 
 
-def train(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
+def train(
     config: PPOConfig,
     bank_path: Path,
     run_dir: Path,
     resume: Path | None = None,
+) -> dict:
+    """Run bounded PPO and flush local diagnostics on successful or failed exit."""
+    if not os.environ.get("CONTRACT_CONTROL_INVOCATION") or not os.environ.get(
+        "CONTRACT_CONTROL_PHASE_FILE"
+    ):
+        raise ValueError(
+            "Training requires scripts/contract_control/launch.py for its outer wall-time cap"
+        )
+    run_dir.mkdir(parents=True, exist_ok=False)
+    with MetricWriter(
+        run_dir / "tensorboard" / f"seed_{config.seed}",
+        enabled=config.tensorboard_enabled,
+        metadata={
+            "track": "contract_ppo",
+            "contract_id": config.contract_id,
+            "seed": config.seed,
+            "step_axis": "executed_physical_transitions",
+        },
+    ) as writer:
+        return _train_with_writer(config, bank_path, run_dir, resume, writer)
+
+
+def _train_with_writer(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
+    config: PPOConfig,
+    bank_path: Path,
+    run_dir: Path,
+    resume: Path | None,
+    writer: MetricWriter,
 ) -> dict:
     """Train within the configured caps and save complete, independently reloadable bundles.
 
@@ -188,7 +220,6 @@ def train(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
         return start
 
     compile_start = phase("compile_and_initialize", config.max_compile_seconds)
-    run_dir.mkdir(parents=True, exist_ok=False)
     (run_dir / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")
     carry, update, bank, monitor = make_training(config, bank_path)
     prior_compile = prior_training = 0.0
@@ -245,6 +276,12 @@ def train(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
             "Compilation exceeded the declared cap; no learner update executed"
         )
     started = phase("training", config.max_training_seconds)
+    writer.text("run/configuration", json.dumps(asdict(config), sort_keys=True))
+    writer.text("run/source", json.dumps(invocation["source"], sort_keys=True))
+    writer.text(
+        "run/metric_scope",
+        "PPO loss summaries average optimizer minibatches across epochs; histograms describe the original rollout. Native/full-contract evaluation is recorded separately.",
+    )
     status = "completed"
     checkpoints = []
     initial_updates = int(carry.updates)
@@ -254,15 +291,59 @@ def train(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
                 status = "training_time_limit"
                 break
             carry, counters = jax.block_until_ready(compiled(carry))
+            diagnostics = counters.pop("diagnostics", {"scalars": {}, "histograms": {}})
             values = {
                 name: np.asarray(value).item() for name, value in counters.items()
             }
+            learning = {
+                name: np.asarray(value).item()
+                for name, value in diagnostics["scalars"].items()
+            }
             completed = int(carry.updates)
-            log.write(json.dumps({"update": completed, **values}) + "\n")
+            physical = completed * config.transitions_per_update
+            finished = (
+                values["acceptances"] + values["rejections"] + values["deadlines"]
+            )
+            scalar_metrics = {
+                **learning,
+                "train/accepted_episodes": values["acceptances"],
+                "train/rejected_episodes": values["rejections"],
+                "train/deadline_episodes": values["deadlines"],
+                "train/completed_episodes": finished,
+                "train/acceptance_fraction": values["acceptances"] / finished
+                if finished
+                else None,
+                "train/finite_state": values["finite_state"],
+                "cost/physical_transitions": physical,
+                "cost/optimizer_updates": completed
+                * config.update_epochs
+                * config.num_minibatches,
+                "cost/compile_seconds": compile_seconds,
+                "cost/training_seconds_including_logging": time.monotonic() - started,
+            }
+            writer.write(physical, scalar_metrics, diagnostics["histograms"])
+            serial_learning = {
+                name: value if np.isfinite(value) else None
+                for name, value in learning.items()
+            }
+            log.write(
+                json.dumps(
+                    {
+                        "update": completed,
+                        "physical_transitions": physical,
+                        **values,
+                        **serial_learning,
+                    },
+                    allow_nan=False,
+                )
+                + "\n"
+            )
             log.flush()
-            if not values["finite_state"]:
+            if not values["finite_state"] or not learning.get(
+                "ppo/gradients_finite", True
+            ):
                 raise FloatingPointError(
-                    "Nonfinite model/optimizer state; no successful bundle saved"
+                    "Nonfinite gradient/model/optimizer state; no successful bundle saved"
                 )
             if (
                 completed % config.save_every_updates == 0
@@ -328,6 +409,9 @@ def train(  # noqa: PLR0915 — phase and checkpoint ordering stays explicit.
         * config.transitions_per_update,
         "physical_transitions_lineage": int(carry.updates)
         * config.transitions_per_update,
+        "tensorboard_directory": str(writer.directory)
+        if config.tensorboard_enabled
+        else None,
     }
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

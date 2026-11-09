@@ -23,6 +23,7 @@ from jaxolotl.alg.curriculum.curriculum_manager import (
 from jaxolotl.environments.environment import Environment, EnvParams
 from jaxolotl.environments.wrappers.wrapper import EnvWrapper
 from jaxolotl.eqx_utils.training import TrainState
+from jaxolotl.logging.metrics import summarize_histogram
 from jaxolotl.rl.actor_critic import ActorCritic
 from jaxolotl.rl.algorithm import RLAlgorithm
 from jaxolotl.rl.utils import stagger_initial_episodes
@@ -49,6 +50,7 @@ class PPOConfig(NamedTuple):
     anneal_ent_coef: bool = False
     anneal_ent_coef_end_timesteps: int | None = None
     anneal_ent_coef_end: float = 0.0
+    record_diagnostics: bool = False
 
 
 class PPOTransition(NamedTuple):
@@ -73,6 +75,8 @@ class PPO(RLAlgorithm):
 
     def __init__(self, curriculum_manager: CurriculumManager, **kwargs):
         self.config = PPOConfig(**kwargs)
+        if type(self.config.record_diagnostics) is not bool:
+            raise ValueError("record_diagnostics must be a boolean")
         if (
             self.config.num_envs * self.config.num_steps
         ) % self.config.num_minibatches != 0:
@@ -246,7 +250,12 @@ class PPO(RLAlgorithm):
             obsv: The last observation after the rollout.
             env_state: The updated environment state after the rollout.
             curriculum_state: The updated population-wide curriculum state.
-            metric: Metrics collected during the rollout.
+            metric: Metrics collected during the rollout. When diagnostics are
+                enabled, also contains ``diagnostics`` with ``scalars`` and
+                fixed-size ``histograms``. Loss statistics average the existing
+                epoch/minibatch updates, not a fresh evaluation of the final
+                policy. Histograms describe each original rollout value, target,
+                and unnormalized advantage once, without epoch reuse.
         """
 
         # Collect trajectories and compute advantages
@@ -289,7 +298,23 @@ class PPO(RLAlgorithm):
                     targets,
                     self.ent_coef_schedule(update_count),
                 )
+                if self.config.record_diagnostics:
+                    _, diagnostics = losses
+                    diagnostics = {
+                        **diagnostics,
+                        "ppo/gradient_norm_pre_clip": optax.global_norm(grads),
+                        "ppo/gradients_finite": jnp.all(
+                            jnp.stack(
+                                [
+                                    jnp.all(jnp.isfinite(leaf))
+                                    for leaf in jax.tree.leaves(grads)
+                                ]
+                            )
+                        ),
+                    }
                 train_state = train_state.apply_gradients(optim, grads)
+                if self.config.record_diagnostics:
+                    return train_state, diagnostics
                 return train_state, losses
 
             train_state, losses = eqx_utils.filter_scan(
@@ -302,6 +327,28 @@ class PPO(RLAlgorithm):
             update_epoch, (train_state, update_key), None, self.config.update_epochs
         )
         metric = trajs.info
+        if self.config.record_diagnostics:
+            # Divisibility guarantees equally sized minibatches. Mean over both
+            # scan axes weights every evaluated sample equally; gradient norms
+            # are means over optimizer updates. Finite flags require every update.
+            scalars = {
+                name: jnp.all(values)
+                if name == "ppo/gradients_finite"
+                else jnp.mean(values)
+                for name, values in losses.items()
+            }
+            metric = metric | {
+                "diagnostics": {
+                    "scalars": scalars,
+                    "histograms": {
+                        "ppo/rollout_values": summarize_histogram(trajs.value, bins=32),
+                        "ppo/rollout_targets": summarize_histogram(targets, bins=32),
+                        "ppo/rollout_advantages": summarize_histogram(
+                            advantages, bins=32
+                        ),
+                    },
+                }
+            }
         return train_state, last_obs, env_state, curriculum_state, metric
 
     def _rollout(
@@ -434,12 +481,19 @@ class PPO(RLAlgorithm):
         gae: jax.Array,
         targets: jax.Array,
         ent_coef: jax.Array,
-    ) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
+    ) -> tuple[
+        jax.Array,
+        tuple[jax.Array, jax.Array, jax.Array] | dict[str, jax.Array],
+    ]:
         """Calculate the PPO loss.
 
         Returns:
             total_loss: The total loss combining actor and critic losses.
-            (value_loss, actor_loss, entropy): A tuple of individual loss components."""
+            components: The legacy ``(value_loss, actor_loss, entropy)`` tuple
+                when diagnostics are disabled. Otherwise a named scalar mapping
+                including KL and clipping diagnostics from this same forward
+                pass. Diagnostic expressions never modify the objective.
+        """
         # re-run model
         pi, value = model(trajs.obs)
         log_prob = pi.log_prob(trajs.action)
@@ -470,4 +524,16 @@ class PPO(RLAlgorithm):
 
         # total loss
         total_loss = loss_actor + self.config.vf_coef * value_loss - ent_coef * entropy
+        if self.config.record_diagnostics:
+            log_ratio = log_prob - trajs.log_prob
+            return total_loss, {
+                "ppo/total_loss": total_loss,
+                "ppo/value_loss": value_loss,
+                "ppo/actor_loss": loss_actor,
+                "ppo/entropy": entropy,
+                "ppo/approximate_kl": jnp.mean((ratio - 1) - log_ratio),
+                "ppo/clip_fraction": jnp.mean(
+                    jnp.abs(ratio - 1) > self.config.clip_eps
+                ),
+            }
         return total_loss, (value_loss, loss_actor, entropy)  # type: ignore

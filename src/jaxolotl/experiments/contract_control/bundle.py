@@ -76,8 +76,13 @@ def read_manifest(path: Path) -> tuple[dict, MonitorSpec]:
         or monitor.content_hash != expected.content_hash
     ):
         raise ValueError("Checkpoint monitor semantics differ from this runtime")
+    # Validate the stored resolved configuration itself. Older policy bundles
+    # predate optional logging fields; new defaults must not invalidate weights.
+    stored_config_hash = hashlib.sha256(
+        json.dumps(manifest["config"], sort_keys=True).encode()
+    ).hexdigest()
     if (
-        config.content_hash != manifest["config_hash"]
+        stored_config_hash != manifest["config_hash"]
         or config.contract_id != manifest["contract_id"]
     ):
         raise ValueError("Checkpoint configuration identity mismatch")

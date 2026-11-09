@@ -7,8 +7,9 @@ goal is every other goal, for every state along the trajectory.
 """
 
 import logging
-from dataclasses import dataclass
-from typing import NamedTuple
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from typing import Literal, NamedTuple
 
 import equinox as eqx
 import jax
@@ -74,6 +75,31 @@ class GCVFCollectionResult(NamedTuple):
     report: GCVFCollectionReport
 
 
+@dataclass(frozen=True)
+class GCVFProgress:
+    """One optional host-side event for an actual training seed.
+
+    Collection reports count physical transitions independently of supervised
+    samples. Fit events count completed optimizer updates and retain collection
+    provenance when supplied. Failed events preserve the last reported counters;
+    counters_complete=False means interrupted work may not be reflected.
+    """
+
+    seed_id: int
+    phase: Literal["collection", "fit"]
+    status: Literal["started", "progress", "completed", "incomplete", "failed"]
+    collection: GCVFCollectionReport | None = None
+    retained_samples: int = 0
+    fit_epoch: int = 0
+    optimizer_updates: int = 0
+    loss: float | None = None
+    error: str | None = None
+    counters_complete: bool = True
+
+
+type GCVFCallback = Callable[[GCVFProgress], None]
+
+
 class GCVFCollectionIncompleteError(RuntimeError):
     """Collection cannot admit another block within the explicit physical cap."""
 
@@ -110,7 +136,7 @@ class GCVFTrainer(eqx.Module):
             )
         return cap
 
-    def train(
+    def train(  # noqa: PLR0913
         self,
         policies: GCRLModel,
         gcvf: GCVF,
@@ -118,8 +144,15 @@ class GCVFTrainer(eqx.Module):
         env: Environment | EnvWrapper,
         env_params: EnvParams,
         key: jax.Array,
+        *,
+        callback: GCVFCallback | None = None,
+        seed_ids: Sequence[int] | None = None,
     ) -> GCVF:
         """Fit each final policy's GCVF within its per-seed collection cap.
+
+        seed_ids maps the leading model axis to actual run seeds; omitted IDs
+        retain the legacy 0..num_seeds-1 labels. Optional callbacks run on the
+        host after collection blocks and fitting epochs, never inside JIT.
 
         Raises:
             ValueError: The explicit collection cap or fitting counts are invalid.
@@ -127,37 +160,67 @@ class GCVFTrainer(eqx.Module):
                 count within its cap. The exception report records actual cost;
                 that seed is not fitted and no complete model bundle is returned.
         """
-        self._validate_collection_config()
-        for name in ("batch_size", "epochs"):
-            value = getattr(self.config, name)
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"GCVF {name} must be a positive integer.")
-        if self.config.batch_size > self.config.num_samples:
-            raise ValueError("GCVF batch_size cannot exceed num_samples.")
+        seed_ids = tuple(range(num_seeds)) if seed_ids is None else tuple(seed_ids)
+        if (
+            len(seed_ids) != num_seeds
+            or len(set(seed_ids)) != num_seeds
+            or any(type(seed) is not int or not 0 <= seed < 2**32 for seed in seed_ids)
+        ):
+            raise ValueError(
+                "seed_ids must contain one unique uint32-compatible ID per model."
+            )
+        try:
+            self._validate_collection_config()
+            for name in ("batch_size", "epochs"):
+                value = getattr(self.config, name)
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f"GCVF {name} must be a positive integer.")
+            if self.config.batch_size > self.config.num_samples:
+                raise ValueError("GCVF batch_size cannot exceed num_samples.")
+        except ValueError as error:
+            if callback is not None:
+                for seed_id in seed_ids:
+                    callback(
+                        GCVFProgress(
+                            seed_id,
+                            "collection",
+                            "failed",
+                            error=str(error),
+                        )
+                    )
+            raise
         trained_gcvfs = []
         (policies_arr, gcvf_arr), (policies_static, gcvf_static) = eqx.partition(
             (policies, gcvf), eqx.is_array
         )
-        for seed in range(num_seeds):
-            logger.info(f"Training GCVF for seed {seed}...")
+        for seed_index, seed_id in enumerate(seed_ids):
+            logger.info(f"Training GCVF for seed {seed_id}...")
             logger.info("Collecting dataset...")
             policy = eqx.combine(
-                jax.tree.map(lambda x, seed=seed: x[seed], policies_arr),
+                jax.tree.map(lambda x, index=seed_index: x[index], policies_arr),
                 policies_static,
             )
             key, subkey = jax.random.split(key)
             collection = self.collect_dataset_with_report(
-                policy, env, env_params, subkey
+                policy, env, env_params, subkey, callback=callback, seed_id=seed_id
             )
             dataset = collection.dataset
             logger.info("GCVF collection report: %s", collection.report)
             logger.info(f"Collected dataset with {dataset.values.shape[0]} samples.")
             logger.info("Training...")
             gcvf = eqx.combine(
-                jax.tree.map(lambda x, seed=seed: x[seed], gcvf_arr), gcvf_static
+                jax.tree.map(lambda x, index=seed_index: x[index], gcvf_arr),
+                gcvf_static,
             )
             key, subkey = jax.random.split(key)
-            gcvf = self.train_gcvf(dataset, gcvf, subkey)
+            gcvf = self.train_gcvf(
+                dataset,
+                gcvf,
+                subkey,
+                callback=callback,
+                seed_id=seed_id,
+                collection_report=collection.report,
+            )
             logger.info("GCVF training complete.")
             trained_gcvfs.append(eqx.partition(gcvf, eqx.is_array)[0])
         trained_gcvfs = jax.tree.map(lambda *xs: jnp.stack(xs, axis=0), *trained_gcvfs)
@@ -169,6 +232,9 @@ class GCVFTrainer(eqx.Module):
         env: Environment | EnvWrapper,
         env_params: EnvParams,
         key: jax.Array,
+        *,
+        callback: GCVFCallback | None = None,
+        seed_id: int = 0,
     ) -> GCVFDataset:
         """Collect the native dataset under an explicit physical cap.
 
@@ -180,14 +246,81 @@ class GCVFTrainer(eqx.Module):
             GCVFCollectionIncompleteError: The requested sample count cannot be reached
                 within the admitted collection blocks.
         """
-        return self.collect_dataset_with_report(policy, env, env_params, key).dataset
+        return self.collect_dataset_with_report(
+            policy, env, env_params, key, callback=callback, seed_id=seed_id
+        ).dataset
 
-    def collect_dataset_with_report(  # noqa: PLR0915
+    def collect_dataset_with_report(
         self,
         policy: GCRLModel,
         env: Environment | EnvWrapper,
         env_params: EnvParams,
         key: jax.Array,
+        *,
+        callback: GCVFCallback | None = None,
+        seed_id: int = 0,
+    ) -> GCVFCollectionResult:
+        """Collect the native dataset with optional completed-block progress.
+
+        Callbacks receive the actual seed_id and a terminal completed,
+        incomplete, or failed event. The original exception is propagated;
+        failed collection is never converted to a successful auxiliary fit.
+        """
+        if callback is None:
+            return self._collect_dataset_with_report(policy, env, env_params, key)
+        progress = GCVFProgress(seed_id, "collection", "started")
+        callback(progress)
+
+        def report_block(report: GCVFCollectionReport) -> None:
+            nonlocal progress
+            progress = replace(
+                progress,
+                status="progress",
+                collection=report,
+                retained_samples=0,  # No complete dataset has been materialized yet.
+            )
+            callback(progress)
+
+        try:
+            result = self._collect_dataset_with_report(
+                policy, env, env_params, key, report_block=report_block
+            )
+        except GCVFCollectionIncompleteError as error:
+            callback(
+                replace(
+                    progress,
+                    status="incomplete",
+                    collection=error.report,
+                    retained_samples=0,  # Buffered examples are discarded on refusal.
+                    error=str(error),
+                )
+            )
+            raise
+        except Exception as error:
+            callback(
+                replace(
+                    progress, status="failed", error=str(error), counters_complete=False
+                )
+            )
+            raise
+        callback(
+            replace(
+                progress,
+                status="completed",
+                collection=result.report,
+                retained_samples=int(result.dataset.values.shape[0]),
+            )
+        )
+        return result
+
+    def _collect_dataset_with_report(  # noqa: PLR0915
+        self,
+        policy: GCRLModel,
+        env: Environment | EnvWrapper,
+        env_params: EnvParams,
+        key: jax.Array,
+        *,
+        report_block: Callable[[GCVFCollectionReport], None] | None = None,
     ) -> GCVFCollectionResult:
         """Collect native successful-episode labels and report all physical cost.
 
@@ -257,6 +390,16 @@ class GCVFTrainer(eqx.Module):
             dones = data["done"]
             successes = data["success"]
             if not bool(jnp.any(successes)):
+                if report_block is not None:
+                    report_block(
+                        GCVFCollectionReport(
+                            physical_transitions,
+                            collection_iterations,
+                            total_samples,
+                            self.config.num_samples,
+                            cap,
+                        )
+                    )
                 continue
 
             # Compute episode IDs
@@ -301,6 +444,16 @@ class GCVFTrainer(eqx.Module):
             collected_targets.append(target_goals)
             collected_values.append(values)
             total_samples += len(values)
+            if report_block is not None:
+                report_block(
+                    GCVFCollectionReport(
+                        physical_transitions,
+                        collection_iterations,
+                        total_samples,
+                        self.config.num_samples,
+                        cap,
+                    )
+                )
 
         dataset = GCVFDataset(
             obsv=jax.tree.map(
@@ -323,7 +476,65 @@ class GCVFTrainer(eqx.Module):
             ),
         )
 
-    def train_gcvf(self, dataset: GCVFDataset, gcvf: GCVF, key: jax.Array) -> GCVF:
+    def train_gcvf(
+        self,
+        dataset: GCVFDataset,
+        gcvf: GCVF,
+        key: jax.Array,
+        *,
+        callback: GCVFCallback | None = None,
+        seed_id: int = 0,
+        collection_report: GCVFCollectionReport | None = None,
+    ) -> GCVF:
+        """Fit one auxiliary model, optionally reporting epoch loss and update cost.
+
+        Collection provenance is unavailable when collection_report is omitted;
+        fitting does not fabricate a physical-interaction count. Callback-enabled
+        fitting synchronizes each epoch to report its actual loss. With callbacks
+        disabled, native computation and RNG order remain unchanged.
+        """
+        if callback is None:
+            return self._fit_gcvf(dataset, gcvf, key)
+        progress = GCVFProgress(
+            seed_id,
+            "fit",
+            "started",
+            collection=collection_report,
+            retained_samples=dataset.values.shape[0],
+        )
+        callback(progress)
+
+        def report_epoch(epoch: int, loss: float, updates: int) -> None:
+            nonlocal progress
+            progress = replace(
+                progress,
+                status="progress",
+                fit_epoch=epoch,
+                optimizer_updates=updates,
+                loss=loss,
+            )
+            callback(progress)
+
+        try:
+            model = self._fit_gcvf(dataset, gcvf, key, report_epoch=report_epoch)
+        except Exception as error:
+            callback(
+                replace(
+                    progress, status="failed", error=str(error), counters_complete=False
+                )
+            )
+            raise
+        callback(replace(progress, status="completed"))
+        return model
+
+    def _fit_gcvf(
+        self,
+        dataset: GCVFDataset,
+        gcvf: GCVF,
+        key: jax.Array,
+        *,
+        report_epoch: Callable[[int, float, int], None] | None = None,
+    ) -> GCVF:
         num_samples = dataset.values.shape[0]
         optimizer = optax.adamw(float(self.config.lr))
         state = TrainState.create(gcvf, optimizer)
@@ -358,6 +569,12 @@ class GCVFTrainer(eqx.Module):
         for epoch in range(self.config.epochs):
             key, epoch_key = jax.random.split(key)
             state, loss = update_epoch(state, dataset, epoch_key)
+            if report_epoch is not None:
+                report_epoch(
+                    epoch + 1,
+                    float(loss),
+                    (epoch + 1) * (num_samples // self.config.batch_size),
+                )
             if epoch % 20 == 0 or epoch == self.config.epochs - 1:
                 logger.info(f"Epoch {epoch + 1}/{self.config.epochs}: loss={loss:.4f}")
         return state.model

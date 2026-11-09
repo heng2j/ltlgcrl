@@ -14,7 +14,17 @@ def main() -> None:
     parser.add_argument("--require-backend", choices=["cpu", "gpu"], required=True)
     args = parser.parse_args()
     report = {"python": sys.version, "machine": platform.machine(), "packages": {}}
-    for name in ["jax", "jaxlib", "equinox", "optax", "distrax", "numpy", "mujoco"]:
+    for name in [
+        "jax",
+        "jaxlib",
+        "equinox",
+        "optax",
+        "distrax",
+        "numpy",
+        "mujoco",
+        "tensorboard",
+        "tensorboardX",
+    ]:
         report["packages"][name] = importlib.metadata.version(name)
     try:
         gpu = subprocess.run(

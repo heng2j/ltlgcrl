@@ -9,6 +9,7 @@ import pytest
 
 from jaxolotl.alg.gcrl_ltl.training.train_gcvf import (
     GCVFCollectionIncompleteError,
+    GCVFDataset,
     GCVFTrainer,
     GCVFTrainingConfig,
 )
@@ -129,3 +130,139 @@ def test_collection_preserves_native_labels_and_counts_discarded_sample_prefix()
     # Labels come from the frozen primitive critic at stored terminal frames,
     # not return estimates or an extra physical collection for each target.
     np.testing.assert_array_equal(result.dataset.values, [11.0, 21.0, 12.0])
+
+
+def test_collection_callback_records_unsuccessful_blocks_and_incomplete_seed():
+    events = []
+    trainer = GCVFTrainer(_config(cap=7, samples=13))
+
+    with pytest.raises(GCVFCollectionIncompleteError):
+        trainer.collect_dataset_with_report(
+            _Policy(),
+            _CollectionEnv(False),
+            EnvParams(75),
+            jax.random.key(0),
+            callback=events.append,
+            seed_id=23,
+        )
+
+    assert [event.status for event in events] == ["started", "progress", "incomplete"]
+    assert {event.seed_id for event in events} == {23}
+    assert events[-1].collection.physical_transitions == 6
+    assert events[-1].collection.generated_samples == 0
+    assert events[-1].retained_samples == 0
+    assert events[-1].optimizer_updates == 0
+    assert events[-1].counters_complete
+    assert events[-1].error is not None
+
+
+def test_collection_callback_records_admission_failure():
+    events = []
+
+    with pytest.raises(ValueError, match="max_physical_transitions"):
+        GCVFTrainer(_config(None)).collect_dataset_with_report(
+            _Policy(),
+            _CollectionEnv(True),
+            EnvParams(75),
+            jax.random.key(0),
+            callback=events.append,
+            seed_id=17,
+        )
+
+    assert [event.status for event in events] == ["started", "failed"]
+    assert events[-1].seed_id == 17
+    assert events[-1].error is not None
+
+
+def test_partial_collection_reports_generated_but_no_retained_dataset():
+    events = []
+    trainer = GCVFTrainer(_config(6)._replace(num_samples=13))
+    with pytest.raises(GCVFCollectionIncompleteError):
+        trainer.collect_dataset_with_report(
+            _Policy(),
+            _CollectionEnv(True),
+            EnvParams(75),
+            jax.random.key(0),
+            callback=events.append,
+            seed_id=7,
+        )
+    assert events[-1].collection.generated_samples == 12
+    assert events[-1].retained_samples == 0
+    assert events[-1].status == "incomplete"
+
+
+class _LinearGCVF(eqx.Module):
+    weight: jax.Array
+
+    def __call__(self, obs, target):
+        return self.weight * obs.features.value + target
+
+
+class _FailingGCVF(eqx.Module):
+    weight: jax.Array
+
+    def __call__(self, obs, target):
+        del obs, target
+        raise RuntimeError("auxiliary fitting fixture failed")
+
+
+def test_gcvf_progress_uses_actual_seed_ids_and_does_not_change_fitted_arrays():
+    trainer = GCVFTrainer(_config(cap=6))
+    initial = _LinearGCVF(jnp.array([0.0, 1.0]))
+    events = []
+    arguments = (
+        _Policy(),
+        initial,
+        2,
+        _CollectionEnv(True),
+        EnvParams(75),
+        jax.random.key(0),
+    )
+
+    logged = trainer.train(*arguments, seed_ids=[7, 11], callback=events.append)
+    unlogged = trainer.train(*arguments, seed_ids=[7, 11])
+
+    np.testing.assert_array_equal(logged.weight, unlogged.weight)
+    for seed in (7, 11):
+        collection = [
+            event
+            for event in events
+            if event.seed_id == seed and event.phase == "collection"
+        ]
+        fit = [
+            event for event in events if event.seed_id == seed and event.phase == "fit"
+        ]
+        assert collection[-1].status == "completed"
+        assert collection[-1].collection.physical_transitions == 6
+        assert collection[-1].collection.generated_samples == 12
+        assert collection[-1].retained_samples == 3
+        assert [event.status for event in fit] == ["started", "progress", "completed"]
+        assert fit[-1].optimizer_updates == 3
+        assert fit[-1].fit_epoch == 1
+        assert np.isfinite(fit[-1].loss)
+        assert fit[-1].collection == collection[-1].collection
+    assert {event.seed_id for event in events} == {7, 11}
+
+
+def test_fit_callback_reports_failure_without_inventing_collection_cost():
+    events = []
+    dataset = GCVFDataset(
+        GoalObservation(_Features(jnp.ones(3)), jnp.zeros(3, dtype=jnp.int32)),
+        jnp.ones(3, dtype=jnp.int32),
+        jnp.ones(3),
+    )
+
+    with pytest.raises(RuntimeError, match="auxiliary fitting fixture failed"):
+        GCVFTrainer(_config(6)).train_gcvf(
+            dataset,
+            _FailingGCVF(jnp.asarray(0.0)),
+            jax.random.key(0),
+            callback=events.append,
+            seed_id=31,
+        )
+
+    assert [event.status for event in events] == ["started", "failed"]
+    assert events[-1].seed_id == 31
+    assert events[-1].collection is None
+    assert not events[-1].counters_complete
+    assert events[-1].optimizer_updates == 0
