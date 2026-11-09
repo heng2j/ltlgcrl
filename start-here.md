@@ -51,6 +51,7 @@ contract semantics, information boundaries, source pins, and comparison limits.
 | --- | --- |
 | Exact-acceptance PPO specialist | CPU training, complete bundles, exact CPU continuation, independently scored development rollout, and saved-trace replay |
 | Local training visualization | TensorBoard event files and JSONL metric capture; see the runbook's coverage table for which callers emit each diagnostic |
+| Automatic invocation reports | The launcher prepares a reviewable report after each supervised command; training and evaluation reports remain separate |
 | Native GCRL-LTL and StructLTL | Native code and selected corrections/diagnostics exist; complete common-runner and bundle integration remains Stage 2 work |
 | Categorical temporal CRL | Losses, categorical gradients, replay, and diagnostic components exist; complete temporal training/evaluation integration remains pending |
 | GPU compatibility and learning | Not established by the CPU milestone; require the bounded manual calibration and its returned evidence |
@@ -58,8 +59,57 @@ contract semantics, information boundaries, source pins, and comparison limits.
 For the remote server, follow the runbook in order: record the exact derivative
 commit, install the locked GPU environment, verify the actual device, run the
 approved capped PPO calibration, then inspect its complete bundles. View locally
-written TensorBoard data through an SSH tunnel or copy it back. Return the small
-feedback export through Git; transfer a selected large bundle separately.
+written TensorBoard data through an SSH tunnel or copy it back. Return reviewed
+invocation reports through Git; transfer a selected large bundle separately.
+
+## One report for each command
+
+Use the launcher's required `--report` argument to name a new directory under
+`reports/contract_control/<unique-invocation-id>/`. IDs are supplied by you and
+must not be reused. The runbook's bounded commands now prepare reports directly,
+so new runs need no separate export step.
+Recognized specialist commands also refuse a preexisting raw `--output`, keeping
+an `input_refused` report instead of attributing stale artifacts to a new command.
+
+| Location | Contents and timing |
+| --- | --- |
+| `runs/contract_control/<run-id>/` | Raw training outputs, complete checkpoints, and live TensorBoard logs |
+| `reports/contract_control/<run-id>-train/` | Training invocation, environment, update evidence, summary and finalized metric copies; no evaluation episodes |
+| `reports/contract_control/<run-id>-eval-early/` or `-eval-later/` | One explicit evaluation invocation and its captured trace/episode, linked to the selected checkpoint |
+
+The launcher infers specialist `train-ppo --output` and `evaluate --output`.
+Native `scripts/train.py` requires explicit `--run` pointing to its actual
+absolute Hydra output directory. Optional `--purpose` records intent, and
+repeatable `--trace` selects additional existing JSON traces. Capturing a report
+does not run extra evaluations or complete the pending native common-runner.
+An explicitly linked existing trace is labeled separately from episodes executed
+by this invocation; a preexisting native raw run is flagged too.
+
+Read `README.md`, `summary.json`, and `report.json` before sharing. Inspect both
+the command status and `artifact_capture`: a successful child with partial or
+failed capture makes `launcher_exit_code` nonzero. Completed, failed, and timed-out
+commands attempt finalization; caught Ctrl-C does too. A hard-killed launcher or
+lost host may leave a running, incomplete report.
+
+The summary groups acceptance rates by checkpoint, contract, scenario bank,
+inference convention, and evidence scope; its overall rate stays null. Each denominator
+counts validated compact episode records. `scored_episodes` and `captured_traces`
+distinguish those rows from copied rich files, so inspect capture errors and requested
+versus scored counts before treating a report as complete. Linked historical traces
+add no new evaluation exposure. Packaging checks hashes and schema and summarizes
+recorded verifier outcomes; it does not rerun their semantics.
+
+The default `--max-report-bytes` is 32 MiB for copied inputs. Weights and replay
+are excluded, but stdout, stderr and generated metadata are outside that limit;
+it is not a total-directory size cap. Raw files are retained when capture fails.
+Use raw-run TensorBoard logs while training. The report's `tensorboard/` copy is
+available after finalization and does not update live.
+
+Add operator notes, inspect the report's contents and size, then manually stage
+only the relevant report directories for your feedback commit. No launcher or
+agent pushes them. The [runbook](docs/contract_control/runbook.md) gives the exact
+GPU commands and transfer workflow; the legacy exporter remains optional for
+older runs.
 
 The aggregate approved GPU executable ceiling remains **90 minutes**, including
 failed attempts. Only the first PPO path is currently ready for that packet.

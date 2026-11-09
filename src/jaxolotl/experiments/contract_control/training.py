@@ -40,6 +40,7 @@ from jaxolotl.experiments.contract_control.scenarios import (
     ScenarioResetWrapper,
     load_bank,
 )
+from jaxolotl.logging.runtime import record_runtime
 from jaxolotl.logging.tensorboard import MetricWriter
 from jaxolotl.rl.ppo import PPO
 
@@ -269,6 +270,7 @@ def _train_with_writer(  # noqa: PLR0915 — phase and checkpoint ordering stays
         "evidence_mode": "demonstration",
         "learned_behavior": "not_established",
     }
+    record_runtime(run_dir)
     compiled = update.lower(carry).compile()
     compile_seconds = time.monotonic() - compile_start
     if compile_seconds > config.max_compile_seconds:

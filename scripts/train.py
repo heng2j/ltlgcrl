@@ -41,6 +41,7 @@ from jaxolotl.environments.wrappers import (
 from jaxolotl.environments.wrappers.auto_reset_wrapper import ResetStrategy
 from jaxolotl.environments.wrappers.time_limit_wrapper import TimeLimitWrapper
 from jaxolotl.eqx_utils.utils import compute_num_params
+from jaxolotl.logging.runtime import record_runtime
 from jaxolotl.rl.actor_critic import ActorCritic
 from jaxolotl.rl.algorithm import RLAlgorithm
 from jaxolotl.utils.artifact_utils import (
@@ -436,6 +437,7 @@ def main(cfg: DictConfig):  # noqa: PLR0915
     try:
         with native_metric_writers(cfg, run_dir, seeds) as metrics:
             logger.info("Compiling training function...")
+            record_runtime(run_dir)
             start_time = time.time()
             cb = make_callback(cfg, wandb_runs, tensorboard=metrics)
             compiled = train.lower(

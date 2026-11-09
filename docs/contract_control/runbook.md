@@ -9,6 +9,12 @@ All paths below are relative to the repository root. Commands are manual, with
 explicit output directories and caps. TensorBoard reads local files; no external
 logging service, remote agent, scheduler, or automatic synchronization is required.
 
+Each launcher invocation writes its reviewable report directly to
+`reports/contract_control/<unique-invocation-id>/`. You supply the ID through
+the required `--report` argument; the launcher does not generate IDs. Raw learner
+outputs stay in `runs/`. Report preparation does not run an evaluation or consume
+an additional policy rollout.
+
 ## 1. Prepare an exact source handoff
 
 The implementation authorities remain fixed:
@@ -83,11 +89,13 @@ to diagnose a failure, without silently advancing the pinned stack.
 
 ```bash
 pixi run --locked -e gpu python scripts/contract_control/launch.py \
-  --report .artifacts/doctor-gpu-001 --timeout 300 -- \
+  --report reports/contract_control/doctor-gpu-001 --timeout 300 \
+  --purpose 'Check the assigned GPU, locked dependencies, and native LetterWorld inputs' -- \
   python scripts/contract_control/doctor.py --require-backend gpu
 ```
 
-Inspect `.artifacts/doctor-gpu-001/report.json`, `stdout.txt`, and `stderr.txt`.
+Inspect `reports/contract_control/doctor-gpu-001/README.md`, `report.json`,
+`stdout.txt`, and `stderr.txt`, including the artifact-capture status.
 The report should identify the GPU, driver, package versions, JAX devices and
 `backend: gpu`, plus a `[7,7,13]` LetterWorld observation and an empty initial
 event. A successful import or `nvidia-smi` alone is insufficient. Stop and return
@@ -125,7 +133,8 @@ Only when creating a new bank version, use the bounded CPU preparation command
 
 ```bash
 JAX_PLATFORMS=cpu pixi run --locked -e default python scripts/contract_control/launch.py \
-  --report .artifacts/prepare-local-001 --timeout 120 -- \
+  --report reports/contract_control/prepare-local-001 --timeout 120 \
+  --purpose 'Generate the frozen native scenario banks before policy outcomes' -- \
   python scripts/contract_control/main.py prepare --output data/contract_control/v1
 ```
 
@@ -136,13 +145,15 @@ later frozen-protocol operation.
 
 ## 4. Run the bounded PPO calibration and retain every attempt
 
-Choose a new run ID once per attempt. Reuse it across that attempt's reports,
-logs, traces, and feedback export. Run the following on Linux:
+Choose a new run ID once per training attempt. Give each command its own report
+ID: the examples use the training ID plus `-train`, `-eval-early`, or
+`-eval-later`. Every retry needs a new invocation ID. Run the following on Linux:
 
 ```bash
 RUN_ID='phi2_gpu_001'
 pixi run --locked -e gpu python scripts/contract_control/launch.py \
-  --report ".artifacts/$RUN_ID-train" --timeout 2100 -- \
+  --report "reports/contract_control/$RUN_ID-train" --timeout 2100 \
+  --purpose 'Calibrate phi2 exact-acceptance PPO within the approved first-run cap' -- \
   python scripts/contract_control/main.py train-ppo \
   --config conf/contract_control/ppo_phi2_calibration.json \
   --bank data/contract_control/v1/train.npz \
@@ -157,26 +168,46 @@ epochs and eight minibatches reuse each rollout; optimizer updates are not new
 environment interactions. The desired 10–20-minute learning turnaround remains
 a target to investigate.
 
-The outer launcher captures failures even before learner imports succeed. It
-also enforces phase limits while a compiled call is in flight. Watch progress
+The launcher infers the raw run directory from `train-ppo --output` and prepares
+the report after the child exits. No separate export command is needed. It
+captures failures even before learner imports succeed and enforces phase limits
+while a compiled call is in flight. Watch progress
 from a second terminal without starting another learner:
 
 ```bash
 RUN_ID='phi2_gpu_001'
-tail -f ".artifacts/$RUN_ID-train/stdout.txt" ".artifacts/$RUN_ID-train/stderr.txt"
+tail -f "reports/contract_control/$RUN_ID-train/stdout.txt" "reports/contract_control/$RUN_ID-train/stderr.txt"
 ```
 
 After the run, inspect these records:
 
 | Location | What it establishes |
 | --- | --- |
-| `.artifacts/<run-id>-train/invocation.json` and `report.json` | Command, machine, run commit, source digest, exit status, elapsed time and available host memory measurement |
+| `reports/contract_control/<run-id>-train/README.md` | Purpose, report-reading guidance and operator-note area |
+| Report `invocation.json`, `manifest.json`, `environment.json`, and `report.json` | Command, machine, run commit, source digest, command/capture status, separate execution/capture time and available host memory measurement |
 | Launcher `stdout.txt` / `stderr.txt` | Full child output, including import, compiler, device, or runtime failures |
+| Report `updates.jsonl`, `episodes.jsonl`, and `summary.json` | Captured update evidence and summary; a training-only invocation has no evaluation episodes |
+| Report `artifact-manifest.json`, `traces/`, and `tensorboard/` | Captured artifact paths/hashes, explicitly selected or inferred traces, and finalized local metric copies |
 | `<run>/config.json` | Resolved configuration and explicit caps |
 | `<run>/updates.jsonl` | Completed rollout updates, physical outcome counters, and finite-state checks |
 | `<run>/result.json` | Final run status, cumulative/this-invocation accounting, and complete checkpoint paths, if the learner reached this write |
 | `<run>/tensorboard/seed_<seed>/` | Scalar metric JSONL and, when enabled, TensorBoard event files |
 | `<run>/step_<physical-count>/manifest.json` | Complete bundle identity, file hashes, training lineage and configuration |
+
+Inspect both command and capture results. `report.json` keeps the child
+`exit_code` and execution `status`, with artifact packaging under
+`artifact_capture`. If the child succeeds but capture is partial or fails,
+`launcher_exit_code` is 1 so the missing evidence is actionable; a nonzero child
+exit remains nonzero. `wall_seconds` describes child execution and
+`capture_seconds` describes report finalization. The summary also keeps
+`command_status` separate from capture status.
+
+Completed, failed, and timed-out child commands all attempt report finalization.
+Ctrl-C while the launcher is supervising the child terminates its process group
+and attempts an `interrupted` report. Killing the launcher itself, host loss, or a
+hard kill can prevent finalization; a still-running manifest is incomplete
+evidence, not a finished report. Raw run outputs and launcher logs remain useful
+when copying artifacts fails.
 
 A bundle contains `weights.eqx`, `resume.eqx`, `monitor.json`, and its manifest.
 A directory without the manifest is incomplete. A time-limited run may still
@@ -193,6 +224,12 @@ approved allocation; it does not reset the budget. Exact continuation uses
 `train-ppo --resume <complete-bundle>` with the same resolved configuration,
 bank, source/runtime requirements, and a new output directory. Changing a cap
 or configuration is a new run design rather than an exact resume.
+
+For recognized specialist training and evaluation commands, the launcher
+refuses a preexisting `--output` before executing the child. It retains an
+`input_refused` report instead of treating stale files as evidence from a new
+invocation. An explicit existing `--trace` is allowed, but is marked
+`linked_existing` rather than counted as an episode executed by this invocation.
 
 For the tiny local wiring example, replace the GPU config with
 `conf/contract_control/ppo_phi2_cpu.json`, use the default CPU environment and a
@@ -223,6 +260,16 @@ configuration edits rather than replacing them. Enabling native logging does not
 budget or complete the common evaluation integration.
 `scripts/train.py` enables PPO's `record_diagnostics` automatically for that
 TensorBoard opt-in; a second manual diagnostic flag is unnecessary.
+
+For an already approved native `scripts/train.py` invocation, give the launcher
+`--run` with the **absolute actual Hydra run directory**, and place `--report`
+under `reports/contract_control/<unique-invocation-id>`. The launcher cannot infer
+Hydra's output directory from native overrides. Pointing `--run` at the checkout
+or the wrong run can leave metrics uncaptured; inspect `artifact_capture`.
+Keep that command's existing approved timeout and training overrides. Native
+common-runner and complete-bundle integration is still Stage 2 work.
+Keep the native `tensorboard.directory` at its default `tensorboard` for this
+capture path; the report collector discovers that directory beneath `--run`.
 
 Keep the raw JSONL and event files. TensorBoard smoothing is a display choice,
 not a change to recorded measurements. Compare runs on physical-transition
@@ -274,6 +321,18 @@ the same TensorBoard command with `-e default` and that local `--logdir`. Servin
 copied events runs no policy and requires no checkpoint. Use a narrower logdir
 to avoid mixing unrelated experiments in the display.
 
+Use `<raw-run>/tensorboard/` for live viewing. The launcher copies TensorBoard
+files into `<report>/tensorboard/` only during finalization; that report copy is
+a snapshot, not a live mirror. After finalization, a returned training report can
+be viewed locally with:
+
+```bash
+RUN_ID='phi2_gpu_001'
+pixi run --locked -e default tensorboard \
+  --logdir "reports/contract_control/$RUN_ID-train/tensorboard" \
+  --host 127.0.0.1 --port 6006
+```
+
 Coverage must be interpreted per caller:
 
 | Diagnostic | Current capture status | Interpretation |
@@ -304,17 +363,27 @@ Keep `RUN_ID` set to the training attempt's ID in this terminal.
 EARLY_BUNDLE='runs/contract_control/phi2_gpu_001/step_REPLACE_WITH_EARLY_COUNT'
 LATER_BUNDLE='runs/contract_control/phi2_gpu_001/step_REPLACE_WITH_LATER_COUNT'
 pixi run --locked -e gpu python scripts/contract_control/launch.py \
-  --report ".artifacts/$RUN_ID-eval-early" --timeout 120 -- \
+  --report "reports/contract_control/$RUN_ID-eval-early" --timeout 120 \
+  --purpose 'Evaluate the selected early checkpoint on fixed development scenario 0, seed 0' -- \
   python scripts/contract_control/main.py evaluate \
   --bundle "$EARLY_BUNDLE" --bank data/contract_control/v1/development.npz \
   --scenario 0 --seed 0 --output "runs/contract_control/$RUN_ID/early_trace.json"
 
 pixi run --locked -e gpu python scripts/contract_control/launch.py \
-  --report ".artifacts/$RUN_ID-eval-later" --timeout 120 -- \
+  --report "reports/contract_control/$RUN_ID-eval-later" --timeout 120 \
+  --purpose 'Evaluate the selected later checkpoint with the same development scenario and seed' -- \
   python scripts/contract_control/main.py evaluate \
   --bundle "$LATER_BUNDLE" --bank data/contract_control/v1/development.npz \
   --scenario 0 --seed 0 --output "runs/contract_control/$RUN_ID/later_trace.json"
 ```
+
+The launcher captures each `evaluate --output` trace automatically. Each
+evaluation has its own report and episode record, linked to the checkpoint named
+in that invocation and trace. The earlier training report is not retrospectively
+rewritten, and it contains no evaluation episodes. Report preparation performs
+no automatic extra evaluation. Repeated launcher `--trace <json>` flags can
+include additional already-existing, explicitly selected traces without running
+their policies again.
 
 Read both outcomes, including failure, pending-at-deadline, and disagreement
 diagnostics. Hold scenario, contract, sampled inference and seed fixed; only the
@@ -335,56 +404,123 @@ values with declared tolerances before claiming cross-device numerical parity;
 successful file loading alone is weaker evidence. Stop when the remaining
 allocation cannot cover another check, and return the existing evidence.
 
-## 7. Export small feedback, and transfer large bundles separately
+## 7. Review the automatic reports and transfer selected evidence
 
-After the learner exits and its writer closes, export an explicit allowlist.
-This command prepares files locally; it does not commit, push, or upload:
+No export step is required for new launcher runs. After each invocation finishes,
+inspect its existing `reports/contract_control/<invocation-id>/` directory and add
+operator notes to its README: purpose, manual changes or interruptions, unusual
+device conditions, remaining allocation, and the concrete question to investigate.
 
-```bash
-pixi run --locked -e gpu python scripts/contract_control/export_feedback.py \
-  --run "runs/contract_control/$RUN_ID" \
-  --report ".artifacts/$RUN_ID-train" \
-  --trace "runs/contract_control/$RUN_ID/early_trace.json" \
-  --trace "runs/contract_control/$RUN_ID/later_trace.json" \
-  --output "reports/contract_control/$RUN_ID"
+The launcher keeps these controls explicit:
+
+| Option | Meaning |
+| --- | --- |
+| `--report <directory>` | Required create-once report destination; choose a unique invocation ID |
+| `--timeout <seconds>` | Existing outer execution ceiling; phase limits still apply |
+| `--cwd <directory>` | Child working directory; defaults to the launcher's current directory |
+| `--run <directory>` | Raw learner directory; inferred for specialist `train-ppo`, explicit absolute path for native Hydra runs |
+| `--trace <json>` | Repeatable extra trace input; specialist evaluation output is already inferred |
+| `--purpose <text>` | Why this invocation is being run; retained in the report |
+| `--max-report-bytes <bytes>` | Copied-input ceiling, default 33,554,432 bytes (32 MiB) |
+
+Keep report and raw run directories separate. When `--cwd` differs from the
+current terminal directory, use absolute `--run` and `--trace` paths to avoid
+ambiguity. Only selected small artifacts are copied; model weights, continuation
+state and replay buffers are excluded. The raw inputs are retained.
+
+A finalized report uses this layout; optional sources can be absent without
+inventing their contents:
+
+```text
+reports/contract_control/<unique-invocation-id>/
+├── README.md
+├── manifest.json
+├── environment.json
+├── updates.jsonl
+├── episodes.jsonl
+├── summary.json
+├── traces/
+├── tensorboard/
+├── checkpoints/              # Small manifests and monitor records, when available
+├── artifact-manifest.json
+├── invocation.json
+├── report.json
+├── report.txt
+├── stdout.txt
+└── stderr.txt
 ```
 
-Pass only traces that actually exist. Repeated `--trace` flags name the precise
-JSON files to include. The exporter uses bounded file/size rules and refuses an
-existing output directory; it does not recursively copy arbitrary run contents,
-checkpoint weights, continuation state, or replay buffers. Inspect its manifest
-and exclusions. Its packet contains a README, run/configuration identity and file
-hashes, bounded launcher outputs, update/scalar JSONL, per-seed TensorBoard events,
-the explicitly selected traces, and checkpoint manifests/monitor records only.
-The copied-input cap is **32 MiB and 256 files**, plus a small generated README
-and feedback manifest. If a size limit prevents export, retain the
-error and original logs; do not silently truncate evidence or expand the cap.
-If failure occurred before the run directory existed, return the launcher
-report directly rather than manufacturing missing run outputs.
+The launcher can also retain `phase.json` when the child reports execution
+phases. Environment capture incorporates the child's runtime details when
+available; a failure before those details are written remains explicit.
+An existing native `--run` is flagged `raw_run_preexisting`. Prefer a new actual
+Hydra run directory so per-invocation metrics and cost cannot be confused with
+older work.
 
-Return the following evidence, whether the run succeeded or failed:
+Interpret `summary.json` by its actual denominator. Its top-level
+`acceptance_rate` is intentionally null. `evaluation_groups` separates checkpoint,
+contract and formula hash, scenario-bank hash and split, inference convention,
+and `evidence_scope`; each
+group's rate is accepted traces divided by its `scored_episodes`, including
+rejected, deadline, and other pending outcomes. Exact duplicate trace hashes are
+deduplicated. `counts.requested_traces`, `scored_episodes`, `captured_traces`,
+`unscored_trace_requests`, `duplicate_trace_requests`, `this_invocation_episodes`,
+and `linked_existing_episodes` expose missing capture and historical links.
+`captured_traces` counts rich files; a valid compact episode can remain scored
+when its rich file exceeds the copy cap. A partial report's scored subset is not the denominator
+of a complete planned evaluation, and linked traces add no new physical exposure.
+
+Episode records summarize the trace's recorded independent-verifier outcome.
+Report capture checks hashes and schema; it does not rerun physical or temporal
+semantics. Its `scoring_provenance` states that limit. Training outcome curves and
+their denominators remain distinct from these evaluation groups. Update-record
+counts are also not interaction counts: read recorded physical transitions,
+internal decisions, optimizer updates and per-invocation versus lineage cost in
+their own units.
+The `training` summary adds the specialist's per-update outcome counts before
+calculating its training rate. It retains the latest cumulative transition
+counter rather than summing repeated cumulative snapshots. Native rows keep
+their writer metadata and separate step axes; they are not pooled across seeds
+or GCVF stages. Missing counters and zero-denominator rates remain null.
+
+The **32 MiB limit applies to copied inputs, not total report size**. Captured
+`stdout.txt` and `stderr.txt` are currently uncapped, and generated JSON metadata
+is outside that limit. A verbose command can therefore produce a larger report.
+Inspect size and content before Git staging. If capture reaches its limit or
+fails, inspect the explicit `artifact_capture` status and error in `report.json`;
+retain the raw evidence rather than silently truncating it or increasing limits.
+
+Return the relevant invocation reports, whether commands succeeded or failed:
 
 | Evidence | Why it is needed |
 | --- | --- |
 | Training launcher report, invocation and stdout/stderr | Exact command, source identity, environment failure details and time/cost |
 | Resolved config, result if present, update log and scalar metrics | Actual settings, completed work, incomplete-run boundaries and learning diagnostics |
-| TensorBoard event files within export limits | Local visualization of the same scalar history; JSONL remains inspectable |
+| TensorBoard event files within capture limits | Finalized local snapshot of the same scalar history; JSONL remains inspectable |
 | Complete bundle manifests and file hashes | Which learned components were evaluated and how to verify a later transfer |
-| Explicit development traces | Independent semantic verdict, actions, observations, predictions and stopping evidence |
+| Each evaluation report and captured development trace | Independent semantic verdict, actions, observations, predictions and stopping evidence linked to its checkpoint |
 | Device-check and evaluation launcher reports | Actual GPU/package compatibility and accounting of comparison work |
 | A short note | What ran, what failed, any manual setting changes, remaining budget, and the next concrete question |
 
-The run exporter starts from the specified training report; also retain the
-device-check and evaluation report directories. Copy those small reports into
-clearly named feedback subdirectories, or send them separately if the exporter
-does not include them. Do not add secrets, whole environments, or unrelated files.
+Keep device-check, training, and evaluation reports as separate invocation
+directories. A training report does not claim evaluation results, and a failed
+import does not manufacture missing learner outputs. Do not add secrets, whole
+environments, or unrelated files.
+
+`scripts/contract_control/export_feedback.py` remains an optional legacy tool for
+older runs/reports. It creates its historical nested feedback packet using an
+explicit allowlist and separate output directory. It is not required after the
+new automatic reporting path and does not add evaluation. Consult
+`export_feedback.py --help` when recovering an older packet.
 
 The user performs Git publication. From the server checkout after inspecting the
 prepared packet, for example:
 
 ```bash
 git switch -c "feedback/$RUN_ID"
-git add "reports/contract_control/$RUN_ID"
+git add "reports/contract_control/$RUN_ID-train" \
+  "reports/contract_control/$RUN_ID-eval-early" \
+  "reports/contract_control/$RUN_ID-eval-later"
 git diff --cached --stat
 git diff --cached
 git commit -m "Add calibration feedback for $RUN_ID"
@@ -396,10 +532,15 @@ its feedback-only commit onto the intended branch. Keep the run's recorded code
 commit intact; the feedback commit merely transports observations. The agent
 does not push or launch another run from these instructions.
 
-After pushing, send the repository name, feedback branch or commit, packet path
+After pushing, send the repository name, feedback branch or commit, report paths
 and your concrete question in this chat. Those pointers identify the exact data
 to fetch and review. Include the run's code commit and remaining allocation in
 your note so a recommendation cannot silently expand the experiment budget.
+
+Stage only the named reports that actually exist and have been reviewed. Add a
+device-check report explicitly if it is relevant; do not use a blanket
+`git add reports/`. The user performs any commit and push manually. Neither the
+launcher nor the agent publishes these files.
 
 For one selected complete bundle, make an archive outside ordinary Git on the
 server, retaining all four bundle files:
